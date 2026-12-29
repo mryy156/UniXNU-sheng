@@ -223,10 +223,18 @@ jobs:
             ln -sf glslang "$GLSLANG_DIR/bin/glslangValidator"
           fi
           "$GLSLANG_DIR/bin/glslangValidator" --version
-          brew install dtc lld@20 mtools bison unifdef blacktop/tap/ipsw
+          # Homebrew still rebuilt cmake 4.4.3 -> 4.5.1 (28 minutes) as an lld@20 dependency
+          # during run 52499460983 even with HOMEBREW_NO_INSTALL_UPGRADE=1. Install the
+          # self-contained lld@20 and dtc bottles without resolving their dependencies; the
+          # Intel image already carries cmake/lz4/xz/zstd and libyaml. Verify both tools run
+          # before continuing so a broken bottle fails here instead of during the build.
+          brew install --ignore-dependencies lld@20 dtc
+          brew install mtools bison unifdef blacktop/tap/ipsw
           LLVM_PREFIX=$(brew --prefix llvm@20)
           LLD_PREFIX=$(brew --prefix lld@20)
           BISON_PREFIX=$(brew --prefix bison)
+          "$LLD_PREFIX/bin/lld-link" --version
+          dtc --version
           # Keep Homebrew llvm OFF PATH so Xcode clang compiles XNU/macOS cleanly.
           {
             echo "$HOME/.cargo/bin"
