@@ -11,6 +11,7 @@
 // limit on a computer's USB port (ShengBattmgr.c; boot argument usb-sdp-ma, 0 leaves the firmware's limit).
 #include <IOKit/IOLib.h>
 #include <IOKit/IODeviceMemory.h>
+#include <IOKit/IOService.h>
 #include <IOKit/IOMemoryDescriptor.h>
 #include <IOKit/IOMessage.h>
 #include <IOKit/IOWorkLoop.h>
@@ -118,6 +119,34 @@ void chargeHmac(const uint8_t *key, uint32_t keyBytes, const uint8_t *message, u
 const ShengChargeCrypto kChargeCrypto = {chargeRandom, chargeHmac};
 }
 
+/*
+ * macOS 27.3 powerd's Battery Health Management looks up AppleSmartBatteryPack (ID=0) for the pack's
+ * BatteryData and, for the bank layout, an AppleSmartBatteryBank (ID=0) below it. Without the pack,
+ * powerd logs "Failed to find battery pack with ID 0" / "Failed to validate battery health data
+ * (packId=0 serial=(null))", and System Information falls back to Service Recommended / no Maximum
+ * Capacity. The class names and key layout follow the BSD-2-Clause-Patent reference implementations
+ * from UniXNU-uke PR #11 / yzddmr6 PR #178 and the RedwoodBattery adaptation in UniXNU-iceland; the
+ * values here come only from this board's ShengBatterySnapshot. Both nodes are opt-out at boot with
+ * battery-health-pack=0 / battery-health-bank=0 for rollback and A/B testing.
+ */
+class AppleSmartBatteryPack : public IOService {
+    OSDeclareDefaultStructors(AppleSmartBatteryPack)
+};
+OSDefineMetaClassAndStructors(AppleSmartBatteryPack, IOService);
+class AppleSmartBatteryBank : public IOService {
+    OSDeclareDefaultStructors(AppleSmartBatteryBank)
+};
+OSDefineMetaClassAndStructors(AppleSmartBatteryBank, IOService);
+
+static void shengHealthPackNumber(IOService *node, const char *key, long long value, unsigned bits = 32)
+{
+    OSNumber *number = OSNumber::withNumber((unsigned long long)(int64_t)value, bits);
+    if (number) {
+        node->setProperty(key, number);
+        number->release();
+    }
+}
+
 class ShengBattery : public IOPMPowerSource {
     OSDeclareDefaultStructors(ShengBattery)
     IOWorkLoop *loop = nullptr;
@@ -135,6 +164,11 @@ class ShengBattery : public IOPMPowerSource {
     IOTimerEventSource *acDebounceTimer = nullptr;
     bool acDebounceArmed = false;
     bool serialPublished = false, lastChargeFaulted = false, thermalBypassEnabled = true;
+    AppleSmartBatteryPack *packNode = nullptr;
+    AppleSmartBatteryBank *bankNode = nullptr;
+    bool healthPackEnabled = true, healthBankEnabled = true;
+    uint32_t healthPackCycles = 0;
+    bool healthPackCyclesKnown = false;
     uint8_t lastSmartChgMode = 0, lastSmartChgPct = 0;
     ShengBatteryThermalBypass thermalBypassState = {};
     bool chargeThermalEnabled = true, adc5Probed = false, chargeThermalArmed = false, systemSleeping = false;
@@ -665,6 +699,135 @@ class ShengBattery : public IOPMPowerSource {
         if (symbol && str) setPSProperty(symbol, str);
         OSSafeReleaseNULL(str); OSSafeReleaseNULL(symbol);
     }
+    void publishHealthPack(const ShengBatterySnapshot &s) {
+        static const char kSerial[] SHENG_BAT_DC = "SHENG-BAT-0001";
+        if (s.cycles > 0) {
+            healthPackCycles = (uint32_t)s.cycles;
+            healthPackCyclesKnown = true;
+        }
+        const long long cycles = healthPackCyclesKnown ? (long long)healthPackCycles : 0;
+        const long long design = s.design_mah > 0 ? s.design_mah : 0;
+        const long long full = s.full_mah > 0 ? s.full_mah : 0;
+        OSDictionary *data = OSDictionary::withCapacity(24);
+        if (!data) return;
+        const auto putNum = [&](const char *key, long long value, unsigned bits) {
+            OSNumber *number = OSNumber::withNumber((unsigned long long)(int64_t)value, bits);
+            if (number) {
+                data->setObject(key, number);
+                number->release();
+            }
+        };
+        const auto putStr = [&](const char *key, const char *value) {
+            OSString *str = OSString::withCString(value);
+            if (str) {
+                data->setObject(key, str);
+                str->release();
+            }
+        };
+        putNum("StateOfCharge", s.percent, 32);
+        putStr("Serial", kSerial);
+        putStr("Battery Serial", kSerial);
+        if (design > 0) putNum("DesignCapacity", design, 32);
+        if (full > 0) {
+            putNum("AppleRawMaxCapacity", full, 32);
+            putNum("NominalChargeCapacity", full, 32);
+            putNum("FullChargeCapacity", full, 32);
+            putNum("MaxCapacity", full, 32);
+        }
+        putNum("PermanentFailureStatus", 0, 32);
+        if (s.temperature_valid) {
+            putNum("Temperature", s.temperature, 64);
+            putNum("VirtualTemperature", s.temperature, 64);
+        }
+        putNum("AverageCurrent", s.current_ma, 64);
+        putNum("InstantAmperage", s.current_ma, 64);
+        putNum("FullyCharged", s.fully_charged ? 1 : 0, 32);
+        if (healthPackCyclesKnown) putNum("CycleCount", cycles, 32);
+        if (s.voltage_mv > 0) putNum("Voltage", s.voltage_mv, 32);
+        const OSSymbol *batteryDataKey = OSSymbol::withCString("BatteryData");
+        if (batteryDataKey) {
+            setPSProperty(batteryDataKey, data);
+            batteryDataKey->release();
+        }
+        string("Serial", kSerial);
+        string("Battery Serial", kSerial);
+        string("BatterySerialNumber", kSerial);
+        string("Hardware Serial Number", kSerial);
+        if (!s.charge_known && !packNode) {
+            data->release();
+            return;
+        }
+        if (!healthPackEnabled) {
+            data->release();
+            return;
+        }
+        if (!packNode) {
+            AppleSmartBatteryPack *pack = OSTypeAlloc(AppleSmartBatteryPack);
+            if (!pack || !pack->init()) {
+                OSSafeReleaseNULL(pack);
+                data->release();
+                return;
+            }
+            pack->setName("AppleSmartBatteryPack");
+            shengHealthPackNumber(pack, "ID", 0);
+            shengHealthPackNumber(pack, "BankCount", 0);
+            pack->setProperty("BatteryInstalled", s.present != 0);
+            pack->setProperty("Serial", kSerial);
+            pack->setProperty("Battery Serial", kSerial);
+            pack->setProperty("BatterySerialNumber", kSerial);
+            pack->setProperty("Hardware Serial Number", kSerial);
+            shengHealthPackNumber(pack, "MaxCapacity", 100);
+            shengHealthPackNumber(pack, "CycleCount", cycles);
+            shengHealthPackNumber(pack, "PermanentFailureStatus", 0);
+            if (design > 0) shengHealthPackNumber(pack, "DesignCapacity", design);
+            if (full > 0) {
+                shengHealthPackNumber(pack, "AppleRawMaxCapacity", full);
+                shengHealthPackNumber(pack, "NominalChargeCapacity", full);
+            }
+            pack->setProperty("BatteryData", data);
+            if (!pack->attach(this) || !pack->start(this)) {
+                pack->detach(this);
+                pack->release();
+                data->release();
+                return;
+            }
+            packNode = pack;
+            packNode->registerService(kIOServiceSynchronous);
+            IOLog("sheng battery: AppleSmartBatteryPack ID=0 published design=%lld full=%lld cycles=%lld\n",
+                  design, full, cycles);
+            if (healthBankEnabled) {
+                AppleSmartBatteryBank *bank = OSTypeAlloc(AppleSmartBatteryBank);
+                if (bank && bank->init()) {
+                    bank->setName("AppleSmartBatteryBank");
+                    shengHealthPackNumber(bank, "ID", 0);
+                    bank->setProperty("BatteryInstalled", s.present != 0);
+                    bank->setProperty("Serial", kSerial);
+                    if (design > 0) shengHealthPackNumber(bank, "DesignCapacity", design);
+                    if (full > 0) shengHealthPackNumber(bank, "AppleRawMaxCapacity", full);
+                    if (bank->attach(packNode) && bank->start(packNode)) {
+                        bankNode = bank;
+                        bankNode->registerService(kIOServiceSynchronous);
+                        IOLog("sheng battery: AppleSmartBatteryBank ID=0 published under pack\n");
+                    } else {
+                        bank->detach(packNode);
+                        bank->release();
+                    }
+                } else {
+                    OSSafeReleaseNULL(bank);
+                }
+            }
+        } else {
+            packNode->setProperty("BatteryInstalled", s.present != 0);
+            shengHealthPackNumber(packNode, "CycleCount", cycles);
+            if (design > 0) shengHealthPackNumber(packNode, "DesignCapacity", design);
+            if (full > 0) {
+                shengHealthPackNumber(packNode, "AppleRawMaxCapacity", full);
+                shengHealthPackNumber(packNode, "NominalChargeCapacity", full);
+            }
+            packNode->setProperty("BatteryData", data);
+        }
+        data->release();
+    }
     void recordRaw() {
         static const int fields[8] = {BmCapacity, BmGauge1Remaining, BmGauge1Full, BmGauge2Remaining, BmGauge2Full, BmTemperature, BmCurrent, -1};
         for (unsigned i = 0; i < 7; ++i) native_battery_raw[i] = (bm.valid >> fields[i]) & 1u ? bm.value[fields[i]] : -999999;
@@ -765,24 +928,7 @@ class ShengBattery : public IOPMPowerSource {
         if (s.raw_mah > 0) number("AppleRawCurrentCapacity", s.raw_mah);
         if (s.full_mah > 0) {number("AppleRawMaxCapacity", s.full_mah); number("NominalChargeCapacity", s.full_mah);}
         if (s.design_mah > 0) number("DesignCapacity", s.design_mah);
-        if (OSDictionary *bdata = OSDictionary::withCapacity(8)) {
-            const auto putNum = [&](const char *k, int64_t v) {
-                OSNumber *n = OSNumber::withNumber((unsigned long long)v, 32);
-                if (n) {bdata->setObject(k, n); n->release();}
-            };
-            if (s.design_mah > 0) putNum("DesignCapacity", s.design_mah);
-            if (s.full_mah > 0) {
-                putNum("NominalChargeCapacity", s.full_mah);
-                putNum("FullChargeCapacity", s.full_mah);
-            }
-            putNum("CycleCount", s.cycles > 0 ? s.cycles : 0);
-            putNum("PermanentFailureStatus", 0);
-            putNum("StateOfCharge", s.percent);
-            const OSSymbol *key = OSSymbol::withCString("BatteryData");
-            if (key) setPSProperty(key, bdata);
-            OSSafeReleaseNULL(key);
-            bdata->release();
-        }
+        publishHealthPack(s);
         if (!acPendingDrop) {
             static const char kChargerData[] SHENG_BAT_DC = "ChargerData";
             static const char kIsCharging[] SHENG_BAT_DC = "IsCharging";
@@ -1107,6 +1253,7 @@ class ShengBattery : public IOPMPowerSource {
     }
 
 public:
+    virtual void free(void);
     bool startBattery() {
         sheng_battmgr_init(&bm);
         sheng_battmgr_ac_debounce_init(&acDebounce);
@@ -1114,6 +1261,11 @@ public:
         uint32_t authentication = 1;
         PE_parse_boot_argn("charge-auth", &authentication, sizeof authentication);
         chargeAuthEnabled = authentication != 0;
+        uint32_t healthPack = 1, healthBank = 1;
+        PE_parse_boot_argn("battery-health-pack", &healthPack, sizeof healthPack);
+        PE_parse_boot_argn("battery-health-bank", &healthBank, sizeof healthBank);
+        healthPackEnabled = healthPack != 0;
+        healthBankEnabled = healthBank != 0;
         static const char kArgThermalBypass[] SHENG_BAT_DC = "battery-thermal-bypass";
         uint32_t thermalBypass = 1;
         PE_parse_boot_argn(kArgThermalBypass, &thermalBypass, sizeof thermalBypass);
@@ -1167,6 +1319,18 @@ public:
     }
 };
 OSDefineMetaClassAndStructors(ShengBattery, IOPMPowerSource)
+
+void ShengBattery::free(void) {
+    if (bankNode && packNode) {
+        bankNode->detach(packNode);
+        OSSafeReleaseNULL(bankNode);
+    }
+    if (packNode) {
+        packNode->detach(this);
+        OSSafeReleaseNULL(packNode);
+    }
+    IOPMPowerSource::free();
+}
 
 // Called by BatteryProbe.cpp once this file's classes are registered.
 extern "C" void sheng_battery_start(void) {
