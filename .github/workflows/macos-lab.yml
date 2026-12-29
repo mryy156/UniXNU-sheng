@@ -203,7 +203,27 @@ jobs:
           # rustup, openssl@3 and zstd. Homebrew stopped publishing current Intel bottles and
           # `brew install` upgrades outdated preinstalled formulae unless disabled. Only install
           # missing tools; pin the matching lld@20; never upgrade/replace the runner toolchain.
-          brew install dtc lld@20 mtools bison unifdef blacktop/tap/ipsw glslang
+          # glslang has no current Intel bottle; building it and spirv-tools from source took over
+          # 30 minutes on this runner. The build only needs the glslangValidator executable, so use
+          # the official universal macOS release (pinned version and SHA-256) instead.
+          GLSLANG_VERSION="16.7.0"
+          GLSLANG_ZIP="$RUNNER_TEMP/glslang-$GLSLANG_VERSION-macos-universal-release.zip"
+          GLSLANG_DIR="$RUNNER_TEMP/glslang-$GLSLANG_VERSION"
+          curl -fsSL --retry 3 --retry-delay 2 \
+            "https://github.com/KhronosGroup/glslang/releases/download/$GLSLANG_VERSION/glslang-$GLSLANG_VERSION-macos-universal-release.zip" \
+            -o "$GLSLANG_ZIP"
+          echo "3836a71b3061ae97774564322bf02076d09aa1442cfad8ca304e50c31380ecfd  $GLSLANG_ZIP" | shasum -a 256 -c -
+          rm -rf "$GLSLANG_DIR"
+          mkdir -p "$GLSLANG_DIR"
+          unzip -q "$GLSLANG_ZIP" -d "$GLSLANG_DIR"
+          chmod +x "$GLSLANG_DIR/bin/glslang"
+          # The release stores glslangValidator as a relative symlink; unzip may extract it as a
+          # 7-byte text file. Recreate it if it is not a runnable binary/symlink.
+          if [ ! -x "$GLSLANG_DIR/bin/glslangValidator" ]; then
+            ln -sf glslang "$GLSLANG_DIR/bin/glslangValidator"
+          fi
+          "$GLSLANG_DIR/bin/glslangValidator" --version
+          brew install dtc lld@20 mtools bison unifdef blacktop/tap/ipsw
           LLVM_PREFIX=$(brew --prefix llvm@20)
           LLD_PREFIX=$(brew --prefix lld@20)
           BISON_PREFIX=$(brew --prefix bison)
@@ -211,6 +231,7 @@ jobs:
           {
             echo "$HOME/.cargo/bin"
             echo "$BISON_PREFIX/bin"
+            echo "$GLSLANG_DIR/bin"
           } >> "$GITHUB_PATH"
           TOOLCHAIN_DIR="$(pwd)/uefi-toolchain"
           mkdir -p "$TOOLCHAIN_DIR"
