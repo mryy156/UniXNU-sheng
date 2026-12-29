@@ -203,6 +203,11 @@ revision = "46b3bcfd634b5dfc3276d9299291d51598a9de23"
 command = "python3 scripts/check-companion-pins.py"
 result = "Updated companion-pins.toml for v1.0.1 to UniXNU e839161d2405ef2fcb4bea26ba72e6203aabc1bf (PR #457, including Adreno740 #48, GopFramebuffer #32, and NativeMetal #140) and NativeMetal 6e484f522ef620d1fa93a58a32f3f27ea054b43e (PR #140), keeping uefi-sheng f8cd5789f33614fabee0901fbb512b050efbaa58; check-companion-pins.py PASS."
 
+[[area.evidence]]
+kind = "source"
+reference = ".github/workflows/macos-lab.yml"
+result = "Intel CI tool setup now prevents Homebrew from upgrading preinstalled formulae (HOMEBREW_NO_INSTALL_UPGRADE=1 and HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK=1) and installs glslang from the pinned official Khronos macOS-universal 16.7.0 release with SHA-256 verification instead of building Homebrew's formula from source. Only missing build tools are installed, avoiding the long cmake/openssl/spirv-tools/glslang source compile chain on the macos-26-intel runner while keeping glslangValidator available to the build."
+
 [[area]]
 id = "firmware"
 status = "implemented"
