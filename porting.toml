@@ -206,7 +206,7 @@ result = "Updated companion-pins.toml for v1.0.1 to UniXNU e839161d2405ef2fcb4be
 [[area.evidence]]
 kind = "source"
 reference = ".github/workflows/macos-lab.yml"
-result = "Intel CI tool setup now prevents Homebrew from upgrading preinstalled formulae (HOMEBREW_NO_INSTALL_UPGRADE=1 and HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK=1) and installs glslang from the pinned official Khronos macOS-universal 16.7.0 release with SHA-256 verification instead of building Homebrew's formula from source. Only missing build tools are installed, avoiding the long cmake/openssl/spirv-tools/glslang source compile chain on the macos-26-intel runner while keeping glslangValidator available to the build."
+result = "Intel CI tool setup keeps the runner's preinstalled toolchain and only adds missing tools. glslang is installed from the pinned official Khronos macOS-universal 16.7.0 release with SHA-256 verification instead of a source build. Because Homebrew still rebuilt cmake 4.4.3 -> 4.5.1 (28 minutes) for lld@20 in run 52499460983 despite HOMEBREW_NO_INSTALL_UPGRADE=1, lld@20 and dtc are poured with --ignore-dependencies and checked with lld-link and dtc --version before the build. This avoids the long cmake/spirv-tools/glslang source compile chain on the macos-26-intel runner."
 
 [[area]]
 id = "firmware"
