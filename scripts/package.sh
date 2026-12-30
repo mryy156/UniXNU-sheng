@@ -34,6 +34,24 @@ EOF
 
 DEVICE=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 
+# community v19 GPU performance patch: build against the patched NativeMetal
+# checkout (IR3 memory LRU cache, sandbox cache recovery, VALU FMA fixes).
+NATIVE_METAL_DIR="$DEVICE/../NativeMetal"
+NM_V19_PATCH="$DEVICE/patches/community/NativeMetal-2ff51c4-to-v19.patch"
+if [ ! -f "$NM_V19_PATCH" ]; then
+  echo "community NativeMetal patch missing: $NM_V19_PATCH" >&2
+  exit 1
+fi
+if [ ! -d "$NATIVE_METAL_DIR" ]; then
+  echo "community NativeMetal patch requires sibling checkout: $NATIVE_METAL_DIR" >&2
+  exit 1
+fi
+if ! git -C "$NATIVE_METAL_DIR" apply --reverse --check "$NM_V19_PATCH" >/dev/null 2>&1; then
+  git -C "$NATIVE_METAL_DIR" apply --check "$NM_V19_PATCH"
+  git -C "$NATIVE_METAL_DIR" apply "$NM_V19_PATCH"
+  echo "community NativeMetal v19 patch applied"
+fi
+
 # dual-boot build patch: make ShengUfs look up the carved unixnu GPT partition.
 ROOT_LAYOUT="$DEVICE/drivers/ShengUfs/RootLayout.h"
 if [ ! -f "$ROOT_LAYOUT" ]; then
