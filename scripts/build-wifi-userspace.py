@@ -14,6 +14,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import urllib.request
 
 root = Path(__file__).resolve().parents[1]
@@ -22,10 +23,26 @@ parser.add_argument("output", type=Path)
 parser.add_argument("target", choices=("ios27", "macos27"))
 parser.add_argument("--firmware", type=Path, default=root / ".cache/firmware/wcn7850")
 parser.add_argument("--page-size", choices=("4096", "16384"), default=os.environ.get("UNIXNU_PAGE_SIZE", "16384"))
+parser.add_argument("--prepare-firmware-only", action="store_true",
+                    help="fetch/derive and verify the WCN7850 firmware cache, then exit before building the supplicant")
 args = parser.parse_args()
 out = args.output.resolve()
 out.mkdir(parents=True, exist_ok=True)
 (out / "report.json").unlink(missing_ok=True)
+def fetch_firmware_bytes(url):
+    """Fetch a pinned firmware input, retrying transient DNS/network failures."""
+    attempts = 8
+    for attempt in range(1, attempts + 1):
+        try:
+            with urllib.request.urlopen(url, timeout=60) as response:
+                return response.read()
+        except Exception as exc:
+            if attempt == attempts:
+                raise
+            delay = min(30, 2 ** attempt)
+            print(f"WCN7850 firmware fetch attempt {attempt}/{attempts} failed: {exc}; retrying in {delay}s", flush=True)
+            time.sleep(delay)
+    raise AssertionError("unreachable")
 component = root / "drivers/Ath12kWifi"
 firmware_prefix = re.search(r'^#define SHENG_WIFI_FIRMWARE_PREFIX "([^"]+)"$',
     (root / "package/WifiFirmware.h").read_text(), re.M).group(1)
@@ -43,8 +60,7 @@ if firmware_identity.get('bdf_derivation'):
     if any(not (firmware_source / n).is_file() or hashlib.sha256((firmware_source / n).read_bytes()).hexdigest() != firmware_manifest[n]['sha256'] for n in names):
         url = (firmware_identity['repository'].rstrip('/') + '/-/raw/' + firmware_identity['revision']
                + '/' + firmware_identity['directory'].strip('/') + '/board-2.bin')
-        with urllib.request.urlopen(url, timeout=60) as response:
-            upstream_bdf = response.read()
+        upstream_bdf = fetch_firmware_bytes(url)
         generated = derive(upstream_bdf)
         for name, data in generated.items():
             expected = firmware_manifest[name]
@@ -65,8 +81,7 @@ for name, expected in firmware_manifest.items():
     else:
         url = (firmware_identity['repository'].rstrip('/') + '/-/raw/' + firmware_identity['revision']
                + '/' + firmware_identity['directory'].strip('/') + '/' + name)
-        with urllib.request.urlopen(url, timeout=60) as response:
-            data = response.read()
+        data = fetch_firmware_bytes(url)
     if len(data) != expected['bytes'] or hashlib.sha256(data).hexdigest() != expected['sha256']:
         raise SystemExit("WCN7850 firmware differs from manifest: " + name)
     if not source.is_file():
@@ -79,6 +94,9 @@ for name, expected in firmware_manifest.items():
         finally:
             temporary.unlink(missing_ok=True)
     (out / 'firmware' / name).write_bytes(data)
+if args.prepare_firmware_only:
+    print(f"prepared WCN7850 firmware cache: {firmware_source}", flush=True)
+    sys.exit(0)
 # Unattended testing only: UNIXNU_WIFI_JOIN names a local file (network name on the first line, key on the second) that goes to the
 # firmware directory as join.txt; with the kernel argument wifi-aj=1 the board joins that network by itself (WifiNet.cpp autoJoin).
 # Never set for a release: the file holds a network key.

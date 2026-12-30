@@ -353,6 +353,17 @@ if [ "$SKIP_EXTRACT" = 0 ] && [ -f "$DEVICE/scripts/extract-files.py" ]; then
   fi
 fi
 
+# WCN7850 BDF derivation otherwise downloads from gitlab.com near the end of
+# the long build. Fetch/verify it first (with retries), so the firmware cache
+# is complete and a network failure is caught early instead of after ~30 min.
+WIFI_FIRMWARE_PREFETCH="$DEVICE/.cache/wifi-firmware-prefetch"
+if [ -f "$DEVICE/scripts/build-wifi-userspace.py" ] && [ -f "$DEVICE/firmware/wcn7850/manifest.json" ]; then
+  rm -rf "$WIFI_FIRMWARE_PREFETCH"
+  echo "prefetching and verifying WCN7850 firmware/BDF"
+  python3 "$DEVICE/scripts/build-wifi-userspace.py" "$WIFI_FIRMWARE_PREFETCH" macos27 --prepare-firmware-only
+  rm -rf "$WIFI_FIRMWARE_PREFETCH"
+fi
+
 run_unixnu() {
   if [ -n "$DEFCONFIG_OVERRIDE" ]; then
     python3 - "$ROOT" "$DEVICE" "$DEFCONFIG_OVERRIDE" "$@" <<'PY'
