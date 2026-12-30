@@ -282,9 +282,12 @@ jobs:
           # Fail fast, naming the tool, before building.
           ok=1
           for t in clang xcodebuild make git ninja cmake dtc fdtget fdtput aea compression_tool \
-                   mformat mcopy ipsw unifdef zstd llvm-objcopy; do
+                   mformat mcopy ipsw unifdef zstd; do
             command -v "$t" >/dev/null || { echo "missing tool: $t"; ok=0; }
           done
+          # GITHUB_PATH updates apply to later steps, so verify this tool by
+          # its absolute path here; the package step resolves it via PATH.
+          [ -x "$LLVM_OBJCOPY_DIR/llvm-objcopy" ] || { echo "missing LLVM tool: llvm-objcopy"; ok=0; }
           for t in lld-link llvm-lib llvm-rc llvm-nm llvm-objcopy; do
             [ -x "$TOOLCHAIN_DIR/$t" ] || { echo "missing LLVM tool: $t"; ok=0; }
           done
