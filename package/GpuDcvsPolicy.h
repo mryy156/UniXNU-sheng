@@ -157,7 +157,7 @@ static inline ShengGpuDcvsConfig sheng_gpu_dcvs_effective_config_ex(
     if (power_mode == SHENG_GPU_PM_LOW_POWER) {
         cfg.floor = 1u;
         if (cfg.active_floor > 3u) cfg.active_floor = 3u;
-        if (cfg.max_level > 5u) cfg.max_level = 5u;
+        if (cfg.max_level > 7u) cfg.max_level = 7u; /* L7 = 615 MHz (smooth UI in LPM while keeping floor=1 220 MHz) */
         cfg.display_wake = false;
         cfg.allow_boost = false;
         if (cfg.idle_ns > 200000000ull) cfg.idle_ns = 200000000ull;

@@ -191,16 +191,16 @@ static inline sheng_cpufreq_policy sheng_cpufreq_compute_policy_ex(
     p.max_khz[1] = 0u;
     p.max_khz[2] = 0u;
     p.thermal_pct = 100u;
-    p.allow_turbo = 1u;
-    p.hid_boost_mode = SHENG_CPUFREQ_HID_FULL;
+    p.allow_turbo = 0u;
+    p.hid_boost_mode = SHENG_CPUFREQ_HID_GENTLE;
     p.allow_framing = 1u;
     p.allow_quiet_floor = 1u;
     p.frame_pct[0] = (uint8_t)(base_frame_e > 100u ? 100u : base_frame_e);
     p.frame_pct[1] = (uint8_t)(base_frame_p > 100u ? 100u : base_frame_p);
     p.frame_pct[2] = (uint8_t)(base_frame_prime > 100u ? 100u : base_frame_prime);
-    p.l3_mode = SHENG_CPUFREQ_L3_MAX;
+    p.l3_mode = SHENG_CPUFREQ_L3_ADAPTIVE;
     p.mem_bcm_max_tier = 2u;
-    p.sched_low_power = 0u;
+    p.sched_low_power = 1u;
     p.poll_active_ms = 8u;
     p.poll_idle_ms = 16u;
 

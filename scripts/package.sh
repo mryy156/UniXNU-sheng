@@ -52,6 +52,24 @@ if ! git -C "$NATIVE_METAL_DIR" apply --reverse --check "$NM_V19_PATCH" >/dev/nu
   echo "community NativeMetal v19 patch applied"
 fi
 
+# community v19 video fix: report HEVC Main/Main10 hardware decode capability
+# to VideoToolbox (dcap). This is the QcomIris delta used by mi6spro v19.
+QCOM_IRIS_DIR="$DEVICE/drivers/QcomIris"
+QCOM_IRIS_V19_PATCH="$DEVICE/patches/community/QcomIris-main-to-v19.patch"
+if [ ! -f "$QCOM_IRIS_V19_PATCH" ]; then
+  echo "community QcomIris patch missing: $QCOM_IRIS_V19_PATCH" >&2
+  exit 1
+fi
+if [ ! -d "$QCOM_IRIS_DIR" ]; then
+  echo "community QcomIris patch requires submodule checkout: $QCOM_IRIS_DIR" >&2
+  exit 1
+fi
+if ! git -C "$QCOM_IRIS_DIR" apply --reverse --check "$QCOM_IRIS_V19_PATCH" >/dev/null 2>&1; then
+  git -C "$QCOM_IRIS_DIR" apply --check "$QCOM_IRIS_V19_PATCH"
+  git -C "$QCOM_IRIS_DIR" apply "$QCOM_IRIS_V19_PATCH"
+  echo "community QcomIris v19 HEVC capability patch applied"
+fi
+
 # dual-boot build patch: make ShengUfs look up the carved unixnu GPT partition.
 ROOT_LAYOUT="$DEVICE/drivers/ShengUfs/RootLayout.h"
 if [ ! -f "$ROOT_LAYOUT" ]; then
@@ -272,6 +290,19 @@ case "$UNIXNU" in
   *) ROOT=$(cd "$DEVICE/$UNIXNU" && pwd) ;;
 esac
 [ -f "$ROOT/unixnu" ] || { echo "error: UniXNU entrypoint not found at $ROOT/unixnu" >&2; exit 1; }
+
+# community v19 scheduler/cache patch: opt-in daemon E-core placement
+# (boot-arg sched-daemon-ecore=1) and semantic Metal icon-cache identity.
+UNIXNU_V19_PATCH="$DEVICE/patches/community/UniXNU-v19-scheduler-and-icon-cache.patch"
+if [ ! -f "$UNIXNU_V19_PATCH" ]; then
+  echo "community UniXNU patch missing: $UNIXNU_V19_PATCH" >&2
+  exit 1
+fi
+if ! git -C "$ROOT" apply --reverse --check "$UNIXNU_V19_PATCH" >/dev/null 2>&1; then
+  git -C "$ROOT" apply --check "$UNIXNU_V19_PATCH"
+  git -C "$ROOT" apply "$UNIXNU_V19_PATCH"
+  echo "community UniXNU v19 scheduler and icon-cache patch applied"
+fi
 
 export UNIXNU_PAGE_SIZE="$PAGE_SIZE_BYTES"
 export UNIXNU_GPU_BACKEND="$GPU_BACKEND"
