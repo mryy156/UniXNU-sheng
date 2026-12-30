@@ -253,6 +253,14 @@ jobs:
             ln -sf "$LLVM_PREFIX/bin/$name" "$TOOLCHAIN_DIR/$name"
           done
           ln -sf "$LLD_PREFIX/bin/lld-link" "$TOOLCHAIN_DIR/lld-link"
+          # NativeMetal's host check resolves llvm-objcopy via PATH (it does
+          # not inspect CLANG_BIN). Expose only that tool so Homebrew clang
+          # stays off PATH and Xcode remains the compiler for XNU/macOS.
+          LLVM_OBJCOPY_DIR="$(pwd)/llvm-objcopy-bin"
+          mkdir -p "$LLVM_OBJCOPY_DIR"
+          ln -sf "$LLVM_PREFIX/bin/llvm-objcopy" "$LLVM_OBJCOPY_DIR/llvm-objcopy"
+          "$LLVM_OBJCOPY_DIR/llvm-objcopy" --version >/dev/null
+          echo "$LLVM_OBJCOPY_DIR" >> "$GITHUB_PATH"
           echo "CLANG_BIN=$TOOLCHAIN_DIR/" >> "$GITHUB_ENV"
           echo "NATIVE_METAL_DIR=$(pwd)/NativeMetal" >> "$GITHUB_ENV"
           echo "UNIXNU_NATIVEMETAL_DIR=$(pwd)/NativeMetal" >> "$GITHUB_ENV"
@@ -274,7 +282,7 @@ jobs:
           # Fail fast, naming the tool, before building.
           ok=1
           for t in clang xcodebuild make git ninja cmake dtc fdtget fdtput aea compression_tool \
-                   mformat mcopy ipsw unifdef zstd; do
+                   mformat mcopy ipsw unifdef zstd llvm-objcopy; do
             command -v "$t" >/dev/null || { echo "missing tool: $t"; ok=0; }
           done
           for t in lld-link llvm-lib llvm-rc llvm-nm llvm-objcopy; do
