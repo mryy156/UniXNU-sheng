@@ -212,6 +212,8 @@ jobs:
 
       - name: tools
         run: |
+          REAL_BREW="$(command -v brew)"
+          test -x "$REAL_BREW"
           # macos-26-intel includes Homebrew LLVM 20 and the common build tools.
           # Homebrew no longer ships current Intel bottles for unversioned
           # llvm/lld/glslang, so do not upgrade preinstalled tools or compile
@@ -253,14 +255,52 @@ jobs:
             ln -sf "$LLVM_PREFIX/bin/$name" "$TOOLCHAIN_DIR/$name"
           done
           ln -sf "$LLD_PREFIX/bin/lld-link" "$TOOLCHAIN_DIR/lld-link"
-          # NativeMetal's host check resolves llvm-objcopy via PATH (it does
-          # not inspect CLANG_BIN). Expose only that tool so Homebrew clang
-          # stays off PATH and Xcode remains the compiler for XNU/macOS.
-          LLVM_OBJCOPY_DIR="$(pwd)/llvm-objcopy-bin"
-          mkdir -p "$LLVM_OBJCOPY_DIR"
-          ln -sf "$LLVM_PREFIX/bin/llvm-objcopy" "$LLVM_OBJCOPY_DIR/llvm-objcopy"
-          "$LLVM_OBJCOPY_DIR/llvm-objcopy" --version >/dev/null
-          echo "$LLVM_OBJCOPY_DIR" >> "$GITHUB_PATH"
+          # UniXNU/NativeMetal builders look for LLVM helpers in three ways:
+          # PATH (llvm-objcopy/llvm-as/llvm-objdump...), by asking
+          # `brew --prefix llvm` (occasionally lld), or via LLVM_PREFIX /
+          # LLVM_CONFIG. Use the project-private workaround recorded in the
+          # offline kit's FIELD-NOTES: intercept only those two brew prefix
+          # queries and pass everything else to the real brew, plus a private
+          # PATH directory containing LLVM's non-compiler tools. Homebrew
+          # clang stays off PATH so Xcode remains the XNU/macOS compiler.
+          LLVM_HELPERS="$(pwd)/llvm-helpers"
+          mkdir -p "$LLVM_HELPERS"
+          for tool in "$LLVM_PREFIX"/bin/llvm-*; do
+            if [ -x "$tool" ]; then
+              ln -sf "$tool" "$LLVM_HELPERS/$(basename "$tool")"
+            fi
+          done
+          for tool in lld-link ld64.lld ld.lld; do
+            if [ -x "$LLD_PREFIX/bin/$tool" ]; then
+              ln -sf "$LLD_PREFIX/bin/$tool" "$LLVM_HELPERS/$tool"
+            fi
+          done
+          cat > "$LLVM_HELPERS/brew" <<'WRAPPER'
+          #!/bin/bash
+          if [[ $# == 2 && "$1" == "--prefix" && "$2" == "llvm" ]]; then
+            printf '%s\n' "$LLVM_PREFIX"
+            exit 0
+          fi
+          if [[ $# == 2 && "$1" == "--prefix" && "$2" == "lld" ]]; then
+            printf '%s\n' "$LLD_PREFIX"
+            exit 0
+          fi
+          exec "$REAL_BREW" "$@"
+          WRAPPER
+          chmod u+x "$LLVM_HELPERS/brew"
+          env LLVM_PREFIX="$LLVM_PREFIX" LLD_PREFIX="$LLD_PREFIX" REAL_BREW="$REAL_BREW" \
+            "$LLVM_HELPERS/brew" --prefix llvm
+          env LLVM_PREFIX="$LLVM_PREFIX" LLD_PREFIX="$LLD_PREFIX" REAL_BREW="$REAL_BREW" \
+            "$LLVM_HELPERS/brew" --prefix lld
+          "$LLVM_HELPERS/llvm-objcopy" --version >/dev/null
+          "$LLVM_HELPERS/llvm-as" --version >/dev/null
+          "$LLVM_HELPERS/llvm-objdump" --version >/dev/null
+          echo "$LLVM_HELPERS" >> "$GITHUB_PATH"
+          echo "LLVM_HELPERS=$LLVM_HELPERS" >> "$GITHUB_ENV"
+          echo "LLVM_PREFIX=$LLVM_PREFIX" >> "$GITHUB_ENV"
+          echo "LLD_PREFIX=$LLD_PREFIX" >> "$GITHUB_ENV"
+          echo "LLVM_CONFIG=$LLVM_PREFIX/bin/llvm-config" >> "$GITHUB_ENV"
+          echo "REAL_BREW=$REAL_BREW" >> "$GITHUB_ENV"
           echo "CLANG_BIN=$TOOLCHAIN_DIR/" >> "$GITHUB_ENV"
           echo "NATIVE_METAL_DIR=$(pwd)/NativeMetal" >> "$GITHUB_ENV"
           echo "UNIXNU_NATIVEMETAL_DIR=$(pwd)/NativeMetal" >> "$GITHUB_ENV"
@@ -285,9 +325,14 @@ jobs:
                    mformat mcopy ipsw unifdef zstd; do
             command -v "$t" >/dev/null || { echo "missing tool: $t"; ok=0; }
           done
-          # GITHUB_PATH updates apply to later steps, so verify this tool by
-          # its absolute path here; the package step resolves it via PATH.
-          [ -x "$LLVM_OBJCOPY_DIR/llvm-objcopy" ] || { echo "missing LLVM tool: llvm-objcopy"; ok=0; }
+          # GITHUB_PATH updates apply to later steps, so verify the private
+          # tool directory directly here; package resolves it via PATH/env.
+          for t in llvm-objcopy llvm-nm llvm-objdump llvm-as llvm-config llvm-mc; do
+            [ -x "$LLVM_HELPERS/$t" ] || { echo "missing LLVM helper: $t"; ok=0; }
+          done
+          [ -x "$LLVM_HELPERS/brew" ] || { echo "missing private brew wrapper"; ok=0; }
+          [ "$(env LLVM_PREFIX="$LLVM_PREFIX" LLD_PREFIX="$LLD_PREFIX" REAL_BREW="$REAL_BREW" "$LLVM_HELPERS/brew" --prefix llvm)" = "$LLVM_PREFIX" ] || { echo "brew --prefix llvm wrapper mismatch"; ok=0; }
+          [ "$(env LLVM_PREFIX="$LLVM_PREFIX" LLD_PREFIX="$LLD_PREFIX" REAL_BREW="$REAL_BREW" "$LLVM_HELPERS/brew" --prefix lld)" = "$LLD_PREFIX" ] || { echo "brew --prefix lld wrapper mismatch"; ok=0; }
           for t in lld-link llvm-lib llvm-rc llvm-nm llvm-objcopy; do
             [ -x "$TOOLCHAIN_DIR/$t" ] || { echo "missing LLVM tool: $t"; ok=0; }
           done
